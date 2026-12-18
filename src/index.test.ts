@@ -55,3 +55,18 @@ test('gives up after maxRetries on 429', async () => {
   await assert.rejects(new Humanitzer({ apiKey: 'k', fetch: f, maxRetries: 1 }).me(), { code: 'rate_limited', status: 429 });
   assert.equal(calls.length, 2);
 });
+
+test('reuses one idempotency key across retries', async () => {
+  const { f, calls } = mock([json({ error: { code: 'idempotency_in_progress', message: 'busy' } }, 409), json({ text: 'ok', words_in: 1, words_out: 1, history_id: null })]);
+  await new Humanitzer({ apiKey: 'k', fetch: f, maxRetries: 2 }).humanize('hi');
+  const keys = calls.map((c) => (c.init.headers as Record<string, string>)['idempotency-key']);
+  assert.equal(keys.length, 2);
+  assert.ok(keys[0]);
+  assert.equal(keys[0], keys[1]);
+});
+
+test('plan_required exposes upgrade_url', async () => {
+  const { f } = mock([json({ error: { code: 'plan_required', message: 'Paid plan required', upgrade_url: 'https://humanitzer.com/pricing' } }, 402)]);
+  await assert.rejects(new Humanitzer({ apiKey: 'k', fetch: f }).detect('x', { idempotencyKey: 'abc' }), (e: HumanitzerError) =>
+    e.code === 'plan_required' && e.status === 402 && e.details?.upgrade_url === 'https://humanitzer.com/pricing');
+});

@@ -32,10 +32,14 @@ export interface RateLimit { limit: number; remaining: number; reset: number }
 
 export type ErrorCode =
   | 'unauthorized' | 'forbidden' | 'invalid_request' | 'not_found' | 'rate_limited'
-  | 'upstream_error' | 'unavailable' | 'internal_error' | 'network_error';
+  | 'upstream_error' | 'unavailable' | 'internal_error' | 'network_error'
+  | 'plan_required' | 'quota_exceeded' | 'idempotency_mismatch' | 'idempotency_in_progress';
+
+/** Extra fields on plan_required / quota_exceeded errors. */
+export interface ErrorDetails { upgrade_url?: string; resets_at?: string; plan?: string; needed?: number; remaining?: number }
 
 export class HumanitzerError extends Error {
-  constructor(message: string, readonly code: ErrorCode | string, readonly status: number, readonly rateLimit?: RateLimit) {
+  constructor(message: string, readonly code: ErrorCode | string, readonly status: number, readonly rateLimit?: RateLimit, readonly details?: ErrorDetails) {
     super(message);
     this.name = 'HumanitzerError';
   }
@@ -66,11 +70,13 @@ export class Humanitzer {
     this.fetchImpl = opts.fetch ?? globalThis.fetch.bind(globalThis);
   }
 
-  humanize(text: string, opts: { mode?: Mode } = {}): Promise<HumanizeResult> {
-    return this.request('POST', '/humanize', { text, ...opts });
+  /** `idempotencyKey` defaults to a fresh UUID per call, reused across retries so a retry is never charged twice. */
+  humanize(text: string, opts: { mode?: Mode; idempotencyKey?: string } = {}): Promise<HumanizeResult> {
+    const { idempotencyKey, ...rest } = opts;
+    return this.request('POST', '/humanize', { text, ...rest }, idempotencyKey);
   }
-  detect(text: string): Promise<DetectResult> {
-    return this.request('POST', '/detect', { text });
+  detect(text: string, opts: { idempotencyKey?: string } = {}): Promise<DetectResult> {
+    return this.request('POST', '/detect', { text }, opts.idempotencyKey);
   }
   history(q: { kind?: Kind; limit?: number; cursor?: number } = {}): Promise<HistoryPage> {
     const qs = new URLSearchParams();
@@ -82,13 +88,14 @@ export class Humanitzer {
     return this.request('GET', '/me');
   }
 
-  private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  private async request<T>(method: string, path: string, body?: unknown, idempotencyKey?: string): Promise<T> {
+    const idem = method === 'POST' ? idempotencyKey ?? globalThis.crypto.randomUUID() : undefined;
     for (let attempt = 0; ; attempt++) {
       let res: Response;
       try {
         res = await this.fetchImpl(this.base + path, {
           method,
-          headers: { authorization: `Bearer ${this.opts.apiKey}`, ...(body ? { 'content-type': 'application/json' } : {}) },
+          headers: { authorization: `Bearer ${this.opts.apiKey}`, ...(body ? { 'content-type': 'application/json' } : {}), ...(idem ? { 'idempotency-key': idem } : {}) },
           ...(body ? { body: JSON.stringify(body) } : {}),
         });
       } catch (err) {
@@ -98,15 +105,17 @@ export class Humanitzer {
       const rl = readRateLimit(res.headers);
       if (rl) this.lastRateLimit = rl;
       if (res.ok) return (await res.json()) as T;
-      const retryable = res.status === 429 || res.status >= 500;
+      // 409: the same key is still in flight; retrying replays its stored result
+      const retryable = res.status === 429 || res.status === 409 || res.status >= 500;
       if (retryable && attempt < this.maxRetries) {
         // honour the window reset for 429s, but never wait more than 30s
         const wait = res.status === 429 && rl ? Math.min(Math.max(rl.reset * 1000 - Date.now(), 0), 30_000) || backoff(attempt) : backoff(attempt);
         await sleep(wait);
         continue;
       }
-      const j = (await res.json().catch(() => null)) as { error?: { code?: string; message?: string } } | null;
-      throw new HumanitzerError(j?.error?.message ?? `HTTP ${res.status}`, j?.error?.code ?? 'internal_error', res.status, rl);
+      const j = (await res.json().catch(() => null)) as { error?: { code?: string; message?: string } & ErrorDetails } | null;
+      const { code, message, ...details } = j?.error ?? {};
+      throw new HumanitzerError(message ?? `HTTP ${res.status}`, code ?? 'internal_error', res.status, rl, Object.keys(details).length ? details : undefined);
     }
   }
 }

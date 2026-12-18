@@ -36,11 +36,17 @@ CommonJS: `const { Humanitzer } = require('@humanitzer/sdk');`
 | `me()` | `GET /v1/me` | account, key, usage and rate limit |
 | `lastRateLimit` | | `{ limit, remaining, reset }` from the last response |
 
-Constructor options: `apiKey` (required), `baseUrl` (default `https://humanitzer.com`), `maxRetries` (default 2; retries 429, 5xx and network errors with backoff), `fetch` (custom implementation).
+Constructor options: `apiKey` (required), `baseUrl` (default `https://humanitzer.com`), `maxRetries` (default 2; retries 429, 409, 5xx and network errors with backoff), `fetch` (custom implementation).
 
 ### Errors
 
-Failures throw `HumanitzerError` with `code` (`unauthorized`, `forbidden`, `invalid_request`, `not_found`, `rate_limited`, `upstream_error`, `unavailable`, `internal_error`, `network_error`), `status` and `rateLimit`.
+Failures throw `HumanitzerError` with `code` (`unauthorized`, `forbidden`, `invalid_request`, `not_found`, `rate_limited`, `upstream_error`, `unavailable`, `internal_error`, `network_error`, `plan_required`, `quota_exceeded`, `idempotency_mismatch`, `idempotency_in_progress`), `status`, `rateLimit` and `details` (`upgrade_url`, `resets_at`, …).
+
+The API and MCP need a Pro or Max plan: a free key gets `plan_required` (402). Going over the monthly words, plus any credits, gives `quota_exceeded` (402) with `resets_at`.
+
+### Idempotency
+
+Every `humanize` and `detect` call sends an `Idempotency-Key` (a fresh UUID unless you pass `idempotencyKey`), kept the same across retries, so a retried request returns the first result and is never charged twice.
 
 ```js
 try {

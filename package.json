@@ -1,6 +1,6 @@
 {
   "name": "@humanitzer/sdk",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Typed, zero-dependency client for the Humanitzer API (humanize + AI detection).",
   "license": "MIT",
   "type": "module",
